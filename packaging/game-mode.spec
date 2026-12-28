@@ -1,7 +1,7 @@
 %bcond_without check
 
 Name:           game-mode
-Version:        0.2.4
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Console-style greetd game mode with gamepad entry and passkey approval
 License:        MIT
@@ -100,6 +100,28 @@ install -Dpm0644 dist/binds.example %{buildroot}%{_datadir}/game-mode/binds.exam
 %{_datadir}/game-mode/
 
 %changelog
+* Mon Dec 28 2026 Mason Rhodes <mrhodesdev@gmail.com> - 0.3.0-1
+- Check before you upgrade: the "Hyprland (uwsm)" login entry is no longer
+  part of this package. Make sure your desktop provides its own login entry.
+- Check before you upgrade: the game session no longer exposes ~/.local/bin,
+  PrismLauncher, Slay the Spire 2 or r2modman by default. If you use them, list
+  them in /etc/game-mode/binds. /usr/share/game-mode/binds.example shows how.
+- Do this once if you set up 0.2.4 or older: delete the line
+  "source_profile = false" from /etc/greetd/config.toml. Without this, the
+  login screen can hide desktop sessions that it cannot find on the PATH.
+- Restart the computer after the upgrade.
+- New: Steam Link can start game mode from the login screen with Wake-on-LAN.
+  It still needs approval on your phone. It is off until you enable the
+  game-mode-wol service.
+- Big Picture starts on the 16:9 display with the highest resolution.
+- The login screen appears about 1.6 seconds sooner on a normal boot.
+- A failed switch to game mode no longer leaves game mode armed for the next
+  login screen.
+- Steam settings are applied to every Steam account on the machine, and every
+  Bluetooth game controller is reconnected when Steam Input needs it.
+- Security: update libraries with known security holes, and replace the library
+  that sent the phone notifications. Your phone needs no new setup.
+
 * Tue Aug 18 2026 Mason Rhodes <mrhodesdev@gmail.com> - 0.2.4-1
 - Leave /usr/bin/start-hyprland owned by the stable Hyprland package; the
   game-mode session uses its private libexec launcher directly.
