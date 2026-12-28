@@ -1,3 +1,5 @@
+mod push;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,8 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use p256::elliptic_curve::rand_core::OsRng;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::Generate;
 use p256::pkcs8::DecodePrivateKey;
 use p256::SecretKey;
 use serde_json::{json, Value};
@@ -20,7 +21,6 @@ use tiny_http::{Header, Method, Response, Server};
 use tracing::{info, warn};
 use url::Url;
 use uuid::Uuid;
-use web_push::{ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPushMessageBuilder};
 use webauthn_rs::prelude::*;
 
 struct Cfg {
@@ -111,15 +111,6 @@ impl App {
     fn push_setup_allowed(&self) -> bool {
         self.push_flag().exists() || !self.sub_file().exists()
     }
-
-    fn vapid_public_b64u(&self) -> String {
-        let point = self.vapid.public_key().to_encoded_point(false);
-        URL_SAFE_NO_PAD.encode(point.as_bytes())
-    }
-
-    fn vapid_private_b64u(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.vapid.to_bytes())
-    }
 }
 
 fn load_or_generate_vapid(data_dir: &Path) -> Result<SecretKey> {
@@ -134,7 +125,7 @@ fn load_or_generate_vapid(data_dir: &Path) -> Result<SecretKey> {
         warn!("existing VAPID key unparsable; generating a new one (push subscription dropped)");
         let _ = fs::remove_file(data_dir.join("push_subscription.json"));
     }
-    let key = SecretKey::random(&mut OsRng);
+    let key = SecretKey::generate();
     let pem = key
         .to_sec1_pem(Default::default())
         .map_err(|e| anyhow!("PEM encode: {e}"))?;
@@ -148,7 +139,7 @@ fn send_push(app: &App, payload: Value) {
     let Ok(sub_text) = fs::read_to_string(app.sub_file()) else {
         return;
     };
-    let sub: SubscriptionInfo = match serde_json::from_str(&sub_text) {
+    let sub: push::Subscription = match serde_json::from_str(&sub_text) {
         Ok(s) => s,
         Err(e) => {
             warn!("push subscription unreadable: {e}");
@@ -156,36 +147,16 @@ fn send_push(app: &App, payload: Value) {
         }
     };
     let result = (|| -> Result<u16> {
-        let mut sig = VapidSignatureBuilder::from_base64(
-            &app.vapid_private_b64u(),
-            web_push::URL_SAFE_NO_PAD,
-            &sub,
-        )
-        .map_err(|e| anyhow!("vapid: {e:?}"))?;
-        sig.add_claim("sub", format!("mailto:{}", app.cfg.vapid_sub));
-        let signature = sig.build().map_err(|e| anyhow!("vapid build: {e:?}"))?;
-
-        let body = payload.to_string();
-        let mut msg = WebPushMessageBuilder::new(&sub);
-        msg.set_payload(ContentEncoding::Aes128Gcm, body.as_bytes());
-        msg.set_vapid_signature(signature);
-        msg.set_ttl(app.cfg.request_ttl as u32);
-        let msg = msg.build().map_err(|e| anyhow!("message build: {e:?}"))?;
-
-        let mut req = ureq::post(&msg.endpoint.to_string())
+        let authorization =
+            sub.authorization(&app.vapid, &format!("mailto:{}", app.cfg.vapid_sub))?;
+        let body = sub.encrypt(payload.to_string().as_bytes())?;
+        let resp = ureq::request_url("POST", &sub.endpoint)
             .timeout(Duration::from_secs(10))
-            .set("TTL", &msg.ttl.to_string())
-            .set("Urgency", "high");
-        let resp = match msg.payload {
-            Some(p) => {
-                for (k, v) in &p.crypto_headers {
-                    req = req.set(k, v);
-                }
-                req.set("Content-Encoding", "aes128gcm")
-                    .send_bytes(&p.content)
-            }
-            None => req.call(),
-        };
+            .set("TTL", &app.cfg.request_ttl.to_string())
+            .set("Urgency", "high")
+            .set("Authorization", &authorization)
+            .set("Content-Encoding", "aes128gcm")
+            .send_bytes(&body);
         match resp {
             Ok(r) => Ok(r.status()),
             Err(ureq::Error::Status(code, _)) => Ok(code),
@@ -462,7 +433,7 @@ fn handle_web(mut req: tiny_http::Request, app: Arc<App>) {
             }
             respond_html(
                 req,
-                PAGE_SETUP.replace("__VAPID_PUB__", &app.vapid_public_b64u()),
+                PAGE_SETUP.replace("__VAPID_PUB__", &push::public_key_b64u(&app.vapid)),
             );
         }
         (Method::Post, ["push", "subscribe"]) => {
