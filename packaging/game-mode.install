@@ -10,9 +10,20 @@ EOF
 }
 
 post_upgrade() {
-    cat <<'EOF'
-game-mode upgraded. If the greetd templates changed, re-render them with:
+    if [ "$(vercmp "$2" 0.3.0-1)" -lt 0 ]; then
+        cat <<'EOF'
+game-mode 0.3.0 changes three things. Check them before you log out:
 
-    sudo game-mode setup
+  1. The "Hyprland (uwsm)" login entry is no longer part of this package.
+     Make sure /usr/share/wayland-sessions has another entry that you can use.
+  2. The game session no longer exposes ~/.local/bin, PrismLauncher,
+     Slay the Spire 2 or r2modman. If you use them, list them in
+     /etc/game-mode/binds. The format and the old paths are in
+     /usr/share/game-mode/binds.example.
+  3. Delete the line "source_profile = false" from /etc/greetd/config.toml.
+     Without this, the login screen can hide desktop sessions.
+
+Then restart the computer.
 EOF
+    fi
 }

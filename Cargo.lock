@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "game_mode"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ctrlc",

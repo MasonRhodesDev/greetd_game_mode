@@ -10,5 +10,7 @@
 #
 # Examples:
 # rw .local/share/PrismLauncher
+# rw .local/share/SlayTheSpire2
 # rw .config/r2modman
+# rw .config/r2modmanPlus-local
 # ro .local/bin
