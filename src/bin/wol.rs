@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use game_mode::approval::{self, Prompt};
+use game_mode::banner::Banner;
 use game_mode::config::Config;
 use game_mode::game_mode_switch;
 use game_mode::session::at_idle_greeter;
@@ -71,10 +72,11 @@ fn handle_wake(sender: IpAddr) -> Result<()> {
     let prompt = Prompt {
         title: "Wake into game mode?",
         path: &path,
-        retry_hint: "reopen the host in Steam Link to retry",
+        retry_hint: "Reopen the host in Steam Link to retry.",
     };
-    if approval::require_approval_for(&prompt) {
-        game_mode_switch::switch_to_game_mode(&config)?;
+    let banner = Banner::new(&config.greeter.banner_file);
+    if approval::require_approval_for(&prompt, &banner) {
+        game_mode_switch::switch_to_game_mode(&config).inspect_err(|_| banner.clear())?;
     } else {
         info!("wake from {sender} not approved; staying at greeter");
     }
@@ -110,6 +112,10 @@ fn main() -> Result<()> {
         format!("failed to bind UDP {port} (needs CAP_NET_BIND_SERVICE below 1024)")
     })?;
     info!("listening for Wake-on-LAN on UDP {port}");
+
+    if let Ok(config) = Config::load() {
+        Banner::new(config.greeter.banner_file).clear_leftover();
+    }
 
     let mut last_attempt: Option<Instant> = None;
     let mut buf = [0u8; 1500];

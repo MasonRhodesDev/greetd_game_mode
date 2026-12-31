@@ -1,3 +1,5 @@
 d /var/lib/access-gate 0700 access-gate access-gate -
 
 d /run/game-mode 0755 greeter greeter -
+
+f /run/vigil/banner 0644 greeter greeter -

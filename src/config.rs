@@ -126,6 +126,14 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn package_creates_the_default_banner_for_the_greeter() {
+        let created = format!("f {BANNER_FILE} 0644 {GREETER_USER} {GREETER_USER} -");
+        assert!(include_str!("../dist/game-mode.tmpfiles")
+            .lines()
+            .any(|line| line == created));
+    }
+
+    #[test]
     fn defaults_when_file_missing() {
         let config = Config::load_from("/nonexistent/game-mode-config.toml").unwrap();
         assert_eq!(config.terminal.vt, VT_NUMBER);

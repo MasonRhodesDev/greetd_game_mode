@@ -1,11 +1,12 @@
 mod setup;
 
 use anyhow::Result;
+use game_mode::banner::Banner;
 use game_mode::config::Config;
 use game_mode::{approval, config, game_mode_switch, session};
 use gilrs::{Button, Event, Gilrs};
 use std::{
-    env, fs,
+    env,
     sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
     time::{Duration, Instant},
@@ -32,19 +33,13 @@ fn setup_logging() -> Result<()> {
     Ok(())
 }
 
-fn entry_countdown(gilrs: &mut Gilrs, config: &Config) -> bool {
+fn entry_countdown(gilrs: &mut Gilrs, banner: &Banner) -> bool {
     const SECONDS: u64 = 5;
-    let banner = &config.greeter.banner_file;
-    let write_banner = |text: &str| {
-        if let Err(e) = fs::write(banner, text) {
-            debug!("banner write ({banner}): {e}");
-        }
-    };
     let start = Instant::now();
     let mut proceed = true;
     'outer: for remaining in (1..=SECONDS).rev() {
-        write_banner(&format!(
-            "Entering game mode in {remaining}s — press B to cancel"
+        banner.show(&format!(
+            "Entering game mode in {remaining}s. Press B to cancel."
         ));
         while start.elapsed() < Duration::from_secs(SECONDS - remaining + 1) {
             while let Some(Event { event, .. }) = gilrs.next_event() {
@@ -56,7 +51,11 @@ fn entry_countdown(gilrs: &mut Gilrs, config: &Config) -> bool {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    write_banner(if proceed { "Entering game mode…" } else { "" });
+    if proceed {
+        banner.show("Entering game mode…");
+    } else {
+        banner.clear();
+    }
     proceed
 }
 
@@ -83,6 +82,8 @@ fn run_game_mode() -> Result<()> {
     })?;
 
     let config = Config::load()?;
+    let banner = Banner::new(&config.greeter.banner_file);
+    banner.clear_leftover();
     info!("Greetd running on tty{}", config.terminal.vt);
 
     while running.load(Ordering::SeqCst) {
@@ -103,9 +104,10 @@ fn run_game_mode() -> Result<()> {
                 }
             }
             info!("Guide button released at the greeter");
-            if approval::require_approval() {
-                if entry_countdown(&mut gilrs, &config) {
-                    game_mode_switch::switch_to_game_mode(&config)?;
+            if approval::require_approval(&banner) {
+                if entry_countdown(&mut gilrs, &banner) {
+                    game_mode_switch::switch_to_game_mode(&config)
+                        .inspect_err(|_| banner.clear())?;
                 } else {
                     info!("game-mode entry cancelled during countdown");
                 }
@@ -130,11 +132,13 @@ fn main() -> Result<()> {
     }
 
     if env::args().any(|a| a == "--test-approval") {
-        let ok = approval::require_approval();
+        let banner = Banner::new(Config::load()?.greeter.banner_file);
+        let ok = approval::require_approval(&banner);
         println!(
             "approval result: {}",
             if ok { "APPROVED" } else { "NOT APPROVED" }
         );
+        banner.clear_after_notice_time();
         std::process::exit(if ok { 0 } else { 1 });
     }
 
