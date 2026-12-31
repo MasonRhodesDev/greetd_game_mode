@@ -47,7 +47,8 @@ game-mode can now show the approval messages on the login screen, such as
      Restarting the computer works too.
 
 If you skip this, game mode and the phone approval work as before, but the
-login screen does not show these messages.
+login screen does not show these messages. Restart the computer in any case,
+because this version also has a security update for the approval service.
 EOF
     fi
 }

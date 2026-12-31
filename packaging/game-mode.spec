@@ -1,7 +1,7 @@
 %bcond_without check
 
 Name:           game-mode
-Version:        0.3.0
+Version:        0.3.1
 Release:        1%{?dist}
 Summary:        Console-style greetd game mode with gamepad entry and passkey approval
 License:        MIT
@@ -100,6 +100,19 @@ install -Dpm0644 dist/binds.example %{buildroot}%{_datadir}/game-mode/binds.exam
 %{_datadir}/game-mode/
 
 %changelog
+* Thu Dec 31 2026 Mason Rhodes <mrhodesdev@gmail.com> - 0.3.1-1
+- New: the login screen can show the approval messages, such as "Approval sent
+  to your phone" or "Game mode entry denied". To turn this on, run
+  sudo game-mode setup, then restart greetd or the computer. Restarting greetd
+  ends the running session, so save your work first. If you skip this, game
+  mode works as before without the messages.
+- Setup keeps your changes in /etc/game-mode/config.toml. It saves a changed
+  /etc/greetd/bg.png or /etc/greetd/config.toml beside the file before it
+  replaces it, and never overwrites a backup.
+- Security: update the web server library of the approval service, which had
+  two known security holes. Restart the computer to be sure that the new
+  version runs.
+
 * Mon Dec 28 2026 Mason Rhodes <mrhodesdev@gmail.com> - 0.3.0-1
 - Check before you upgrade: the "Hyprland (uwsm)" login entry is no longer
   part of this package. Make sure your desktop provides its own login entry.
