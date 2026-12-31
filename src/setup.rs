@@ -59,7 +59,14 @@ pub fn run() -> Result<()> {
             println!("      banner_file = \"{}\"", cfg.greeter.banner_file);
             cfg.greeter.banner_file.clone()
         });
-    write_runtime_config(vt, &user, &group, &dir, &banner)?;
+    write_runtime_config(
+        Path::new(config::CONFIG_TOML),
+        vt,
+        &user,
+        &group,
+        &dir,
+        &banner,
+    )?;
     ensure_games_identity(&user, &group)?;
     setup_games_dir(&dir, &group)?;
     apply_sysusers_tmpfiles();
@@ -94,10 +101,24 @@ fn backup_if_changed(path: &Path, new_contents: &[u8]) -> Result<()> {
     if current == new_contents {
         return Ok(());
     }
-    let bak = path.with_file_name(format!(
-        "{}.bak",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-    ));
+    let mut bak = path.with_added_extension("bak");
+    let mut copies = 0;
+    loop {
+        match fs::read(&bak) {
+            Ok(saved) if saved == current => {
+                println!("{} is already saved in {}", path.display(), bak.display());
+                return Ok(());
+            }
+            Ok(_) => {
+                copies += 1;
+                bak = path.with_added_extension(format!("bak.{copies}"));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(e).with_context(|| format!("failed to read {}", bak.display()));
+            }
+        }
+    }
     fs::write(&bak, current)
         .with_context(|| format!("failed to backup {} -> {}", path.display(), bak.display()))?;
     println!("Backed up {} -> {}", path.display(), bak.display());
@@ -142,15 +163,73 @@ fn share_banner_with_vigil(vigil_config: &Path, banner: &str) -> Result<String> 
     Ok(banner.to_string())
 }
 
-fn write_runtime_config(vt: u32, user: &str, group: &str, dir: &str, banner: &str) -> Result<()> {
-    fs::create_dir_all(ETC_DIR)?;
+fn write_runtime_config(
+    path: &Path,
+    vt: u32,
+    user: &str,
+    group: &str,
+    dir: &str,
+    banner: &str,
+) -> Result<()> {
+    let text = match fs::read_to_string(path) {
+        Ok(existing) => update_runtime_config(&existing, vt, user, group, dir, banner)
+            .with_context(|| format!("failed to update {}", path.display()))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            new_runtime_config(vt, user, group, dir, banner)
+        }
+        Err(e) => return Err(e).with_context(|| format!("failed to read {}", path.display())),
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, text).with_context(|| format!("failed to write {}", path.display()))?;
+    println!("Wrote {}", path.display());
+    Ok(())
+}
+
+fn update_runtime_config(
+    existing: &str,
+    vt: u32,
+    user: &str,
+    group: &str,
+    dir: &str,
+    banner: &str,
+) -> Result<String> {
+    let mut document: DocumentMut = existing.parse()?;
+    let settings: [(&str, &str, toml_edit::Value); 5] = [
+        ("terminal", "vt", i64::from(vt).into()),
+        ("session", "user", user.into()),
+        ("session", "group", group.into()),
+        ("session", "dir", dir.into()),
+        ("greeter", "banner_file", banner.into()),
+    ];
+    for (section, key, mut value) in settings {
+        let table = document
+            .entry(section)
+            .or_insert_with(toml_edit::table)
+            .as_table_like_mut()
+            .with_context(|| format!("{section} is not a table"))?;
+        match table.get_mut(key).and_then(|item| item.as_value_mut()) {
+            Some(current) => {
+                *value.decor_mut() = current.decor().clone();
+                *current = value;
+            }
+            None => {
+                table.insert(key, value.into());
+            }
+        }
+    }
+    Ok(document.to_string())
+}
+
+fn new_runtime_config(vt: u32, user: &str, group: &str, dir: &str, banner: &str) -> String {
     let command = toml::Value::Array(
         config::default_game_command()
             .into_iter()
             .map(toml::Value::String)
             .collect(),
     );
-    let text = format!(
+    format!(
         "# game-mode runtime configuration — written by `game-mode setup`.\n\
          # Read by the game-mode daemon, game-mode-dispatch, and the\n\
          # game-mode-wrapper session script. Re-run `sudo game-mode setup`\n\
@@ -172,11 +251,7 @@ fn write_runtime_config(vt: u32, user: &str, group: &str, dir: &str, banner: &st
          # this file. {VIGIL_CONFIG} must name the same file.\n\
          banner_file = {banner}\n",
         banner = toml::Value::from(banner),
-    );
-    fs::write(config::CONFIG_TOML, text)
-        .with_context(|| format!("failed to write {}", config::CONFIG_TOML))?;
-    println!("Wrote {}", config::CONFIG_TOML);
-    Ok(())
+    )
 }
 
 fn exists_group(name: &str) -> bool {
@@ -237,13 +312,18 @@ fn setup_greetd_dir() -> Result<()> {
     Ok(())
 }
 
+fn install_static_file(src: &Path, dst: &Path) -> Result<()> {
+    let shipped = fs::read(src).with_context(|| format!("failed to read {}", src.display()))?;
+    backup_if_changed(dst, &shipped)?;
+    fs::copy(src, dst)
+        .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
+    Ok(())
+}
+
 fn deploy_greetd_files(vt: u32, games_user: &str) -> Result<()> {
     let greetd_dir = Path::new(config::GREETD_DIR);
     for name in STATIC_FILES {
-        let src = Path::new(SHARE_GREETD).join(name);
-        let dst = greetd_dir.join(name);
-        fs::copy(&src, &dst)
-            .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
+        install_static_file(&Path::new(SHARE_GREETD).join(name), &greetd_dir.join(name))?;
     }
     for name in TEMPLATE_FILES {
         let src = Path::new(SHARE_GREETD).join(name);
@@ -458,5 +538,104 @@ mod tests {
             assert!(share_banner_with_vigil(&path, BANNER).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
         }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("game-mode-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn second_setup_keeps_a_changed_command_and_comments() {
+        let path = scratch("runtime-kept").join("etc/config.toml");
+        let write = |user: &str| write_runtime_config(&path, 2, user, "games", "/games", BANNER);
+        write("games").unwrap();
+        let first = Config::load_from(path.to_str().unwrap()).unwrap();
+        assert_eq!(first.session.command, config::default_game_command());
+
+        let written = fs::read_to_string(&path).unwrap();
+        let start = written.find("command = ").unwrap();
+        let end = start + written[start..].find('\n').unwrap();
+        let mine = "command = [\n  \"/usr/bin/gamescope\", # left screen\n  \"-O\", \"DP-1\",\n]";
+        let changed = format!("{}{mine}{}", &written[..start], &written[end..])
+            .replace("vt = 2", "vt = 2 # my seat");
+        fs::write(&path, &changed).unwrap();
+
+        write("games").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+
+        write("player").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            changed.replace("user = \"games\"", "user = \"player\"")
+        );
+        let config = Config::load_from(path.to_str().unwrap()).unwrap();
+        assert_eq!(config.session.command, ["/usr/bin/gamescope", "-O", "DP-1"]);
+        assert_eq!(config.session.user, "player");
+    }
+
+    #[test]
+    fn setup_completes_a_partial_runtime_config() {
+        let path = scratch("runtime-partial").join("config.toml");
+        fs::write(&path, "[session]\ncommand = [\"mine\"]\n").unwrap();
+        write_runtime_config(&path, 3, "player", "players", "/srv/games", BANNER).unwrap();
+        let config = Config::load_from(path.to_str().unwrap()).unwrap();
+        assert_eq!(config.terminal.vt, 3);
+        assert_eq!(config.session.user, "player");
+        assert_eq!(config.session.group, "players");
+        assert_eq!(config.session.dir, "/srv/games");
+        assert_eq!(config.session.command, ["mine"]);
+        assert_eq!(config.greeter.banner_file, BANNER);
+    }
+
+    #[test]
+    fn changed_background_is_backed_up_and_the_backup_survives_later_setups() {
+        let dir = scratch("background");
+        let shipped = dir.join("shipped.png");
+        let greetd = dir.join("greetd");
+        fs::create_dir_all(&greetd).unwrap();
+        let background = greetd.join("bg.png");
+        let setup_with = |picture: &str| {
+            fs::write(&shipped, picture).unwrap();
+            install_static_file(&shipped, &background).unwrap();
+            assert_eq!(fs::read_to_string(&background).unwrap(), picture);
+        };
+        let saved = |name: &str| fs::read_to_string(greetd.join(name)).unwrap();
+
+        setup_with("shipped");
+        setup_with("shipped");
+        assert_eq!(file_names(&greetd), ["bg.png"]);
+
+        fs::write(&background, "mine").unwrap();
+        setup_with("shipped");
+        setup_with("shipped");
+        assert_eq!(file_names(&greetd), ["bg.png", "bg.png.bak"]);
+        assert_eq!(saved("bg.png.bak"), "mine");
+
+        setup_with("newly shipped");
+        assert_eq!(saved("bg.png.bak"), "mine");
+
+        fs::write(&background, "mine too").unwrap();
+        setup_with("newly shipped");
+        assert_eq!(saved("bg.png.bak"), "mine");
+        assert_eq!(saved("bg.png.bak.2"), "mine too");
+
+        fs::write(&background, "mine").unwrap();
+        setup_with("newly shipped");
+        assert_eq!(
+            file_names(&greetd),
+            ["bg.png", "bg.png.bak", "bg.png.bak.1", "bg.png.bak.2"]
+        );
     }
 }

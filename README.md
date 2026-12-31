@@ -167,14 +167,15 @@ you already set is used), installs the sudoers grant, checks tailscale
 + writes the approval env, configures `tailscale serve`, and enables the
 services. You can run it again after upgrades or to reconfigure.
 
-Each run replaces some files, so copy your own changes first and put them back
-afterwards:
-
-- `/etc/greetd/bg.png`, the login background. Setup keeps no backup.
-- `[session] command` in `/etc/game-mode/config.toml`. Setup sets it back to the
-  default and keeps no backup. Replace the line that setup wrote, because game
-  mode does not start if `command` is there twice.
-- `/etc/greetd/config.toml`. Setup keeps your old file as `config.toml.bak`.
+A later run keeps what you changed in `/etc/game-mode/config.toml`, including
+`[session] command` and your comments. It updates only your answers and
+`banner_file`. It replaces two files in `/etc/greetd`: the login background
+`bg.png`, and `config.toml`. If you changed one of them, setup first saves your
+file beside it as `bg.png.bak` or `config.toml.bak`. It never overwrites a
+backup. If that name is taken, it uses `.bak.1`, then `.bak.2`. To use your
+file again, copy it back after setup. If your old `config.toml` has the line
+`source_profile = false`, leave it out, because it can hide desktop sessions on
+the login screen.
 
 Note: setup offers to restart greetd at the end. The restart ends the running
 desktop or game session, so save your work first.
