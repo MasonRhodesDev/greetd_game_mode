@@ -36,7 +36,7 @@ sequenceDiagram
     Daemon->>Verifier: one JSON request line on /run/access-gate/ctrl.sock<br/>(unix socket, 0660 access-gate:greeter)
     Verifier-->>Daemon: {"id"} reply, immediate
     Verifier->>Phone: Web Push "Enter game mode?" (Urgency: high)
-    Daemon->>Daemon: log "Approval sent to your phone…"
+    Daemon->>Daemon: show "Approval sent to your phone" on the login screen
     Phone->>Verifier: tap notification, approve page auto-fires the passkey prompt
     Phone->>Verifier: WebAuthn assertion (user verification required)
     Verifier-->>Daemon: verify, then {"status"} line on the same socket (no polling)
@@ -67,8 +67,8 @@ Security model:
   via `tailscale serve` (WebAuthn requires a real TLS origin; MagicDNS
   domains are on the Public Suffix List, so the FQDN is a valid RP ID).
 - Deny, timeout, verifier down, daemon errors: all stay at the greeter
-  (fail-closed). Every outcome is logged by the daemon (the cage greeter
-  has no on-screen banner channel).
+  (fail-closed). The daemon logs every outcome and shows it on the login
+  screen. A refusal goes away after 10 seconds.
 
 Components on disk after install:
 
@@ -160,7 +160,10 @@ sudo game-mode setup
 `game-mode setup` prompts for the game-session user/group/library dir and
 writes `/etc/game-mode/config.toml`, creates the games user, sets up
 `/etc/greetd` permissions, renders the one static greetd config (vigil
-greeter + game-mode-dispatch), installs the sudoers grant, checks tailscale
+greeter + game-mode-dispatch), sets `[greeter] banner_file` in
+`/etc/greetd/vigil.toml` so that the login screen shows the approval messages
+(your other settings in that file stay as they are, and a `banner_file` that
+you already set is used), installs the sudoers grant, checks tailscale
 + writes the approval env, configures `tailscale serve`, and enables the
 services. It is idempotent — re-run it after upgrades or to reconfigure.
 

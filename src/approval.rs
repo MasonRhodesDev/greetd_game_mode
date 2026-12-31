@@ -7,6 +7,8 @@ use std::time::Duration;
 use serde_json::Value;
 use tracing::{info, warn};
 
+use crate::banner::Banner;
+
 const ENV_FILE: &str = "/etc/game-mode/approval.env";
 const DEFAULT_SOCKET: &str = "/run/access-gate/ctrl.sock";
 
@@ -43,13 +45,6 @@ fn load_cfg() -> Cfg {
     }
 }
 
-fn notify(msg: &str) {
-    info!("greeter: {msg}");
-    if let Ok(config) = crate::config::Config::load() {
-        let _ = std::fs::write(&config.greeter.banner_file, msg);
-    }
-}
-
 fn read_json_line(reader: &mut BufReader<UnixStream>) -> Option<Value> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
@@ -65,16 +60,18 @@ pub struct Prompt<'a> {
 pub const GUIDE_PROMPT: Prompt<'static> = Prompt {
     title: "Enter game mode?",
     path: "switch this PC into Steam game mode",
-    retry_hint: "press the Guide button to retry",
+    retry_hint: "Press the Guide button to retry.",
 };
 
-pub fn require_approval() -> bool {
-    require_approval_for(&GUIDE_PROMPT)
+pub fn require_approval(banner: &Banner) -> bool {
+    require_approval_for(&GUIDE_PROMPT, banner)
 }
 
-pub fn require_approval_for(prompt: &Prompt) -> bool {
-    let cfg = load_cfg();
+pub fn require_approval_for(prompt: &Prompt, banner: &Banner) -> bool {
+    ask(&load_cfg(), prompt, banner)
+}
 
+fn ask(cfg: &Cfg, prompt: &Prompt, banner: &Banner) -> bool {
     if cfg.disabled {
         warn!("approval gate DISABLED (AG_DISABLED) — entering game mode without phone approval");
         return true;
@@ -86,7 +83,7 @@ pub fn require_approval_for(prompt: &Prompt) -> bool {
             "verifier socket {} unreachable; refusing game-mode entry",
             cfg.socket
         );
-        notify("Game mode: approval service unreachable");
+        banner.show_briefly("Game mode: approval service unreachable");
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(cfg.timeout_secs + 10)));
@@ -104,7 +101,7 @@ pub fn require_approval_for(prompt: &Prompt) -> bool {
         .is_err()
     {
         warn!("failed to send approval request; refusing game-mode entry");
-        notify("Game mode: approval service unreachable");
+        banner.show_briefly("Game mode: approval service unreachable");
         return false;
     }
 
@@ -112,40 +109,181 @@ pub fn require_approval_for(prompt: &Prompt) -> bool {
 
     let Some(ack) = read_json_line(&mut reader) else {
         warn!("no ack from verifier; refusing game-mode entry");
-        notify("Game mode: approval service unreachable");
+        banner.show_briefly("Game mode: approval service unreachable");
         return false;
     };
     info!(
         "approval request {} created; awaiting the phone",
         ack["id"].as_str().unwrap_or("?")
     );
-    notify("Approval sent to your phone — confirm with fingerprint");
+    banner.show("Approval sent to your phone. Confirm with your fingerprint.");
 
     let Some(decision) = read_json_line(&mut reader) else {
         warn!("no decision from verifier; refusing game-mode entry");
-        notify("Game mode: approval service unreachable");
+        banner.show_briefly("Game mode: approval service unreachable");
         return false;
     };
     match decision["status"].as_str().unwrap_or("") {
         "approved" => {
             info!("game-mode entry approved");
-            notify("Approved — entering game mode");
+            banner.show("Approved. Entering game mode.");
             true
         }
         "denied" => {
             warn!("game-mode entry denied");
-            notify("Game mode entry denied");
+            banner.show_briefly("Game mode entry denied");
             false
         }
         "timeout" | "expired" | "unknown" => {
             warn!("approval timed out");
-            notify(&format!("Approval timed out — {}", prompt.retry_hint));
+            banner.show_briefly(&format!("Approval timed out. {}", prompt.retry_hint));
             false
         }
         other => {
             warn!("unexpected approval status {other:?}");
-            notify("Game mode: unexpected approval response");
+            banner.show_briefly("Game mode: unexpected approval response");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+    use std::thread;
+
+    const BRIEF: Duration = Duration::from_millis(400);
+    const AFTER_BRIEF: Duration = Duration::from_millis(1000);
+    const SENT: &str = "Approval sent to your phone. Confirm with your fingerprint.";
+    const UNREACHABLE: &str = "Game mode: approval service unreachable";
+
+    struct Scratch {
+        socket: PathBuf,
+        banner_file: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("game-mode-ask-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self {
+                socket: dir.join("ctrl.sock"),
+                banner_file: dir.join("banner"),
+            }
+        }
+
+        fn shown(&self) -> String {
+            fs::read_to_string(&self.banner_file).unwrap()
+        }
+
+        fn ask(&self) -> bool {
+            let cfg = Cfg {
+                socket: self.socket.to_str().unwrap().to_string(),
+                timeout_secs: 5,
+                disabled: false,
+            };
+            let banner = Banner::with_notice_time(&self.banner_file, BRIEF);
+            ask(&cfg, &GUIDE_PROMPT, &banner)
+        }
+    }
+
+    fn wait_until_shown(banner_file: &Path, text: &str) {
+        for _ in 0..200 {
+            if fs::read_to_string(banner_file).is_ok_and(|shown| shown == text) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{text:?} never appeared");
+    }
+
+    fn answer(name: &str, decision: Option<&'static str>) -> (bool, Scratch) {
+        let scratch = Scratch::new(name);
+        let listener = UnixListener::bind(&scratch.socket).unwrap();
+        let banner_file = scratch.banner_file.clone();
+        let verifier = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut request)
+                .unwrap();
+            stream.write_all(b"{\"id\":\"test\"}\n").unwrap();
+            wait_until_shown(&banner_file, SENT);
+            thread::sleep(AFTER_BRIEF);
+            assert_eq!(fs::read_to_string(&banner_file).unwrap(), SENT);
+            if let Some(status) = decision {
+                writeln!(stream, "{{\"status\":\"{status}\"}}").unwrap();
+            }
+        });
+        let approved = scratch.ask();
+        verifier.join().unwrap();
+        (approved, scratch)
+    }
+
+    fn assert_refused_briefly(approved: bool, scratch: &Scratch, message: &str) {
+        assert!(!approved);
+        assert_eq!(scratch.shown(), message);
+        thread::sleep(AFTER_BRIEF);
+        assert_eq!(scratch.shown(), "");
+    }
+
+    #[test]
+    fn approval_is_announced_until_the_caller_replaces_it() {
+        let (approved, scratch) = answer("approved", Some("approved"));
+        assert!(approved);
+        thread::sleep(AFTER_BRIEF);
+        assert_eq!(scratch.shown(), "Approved. Entering game mode.");
+    }
+
+    #[test]
+    fn denial_is_shown_briefly() {
+        let (approved, scratch) = answer("denied", Some("denied"));
+        assert_refused_briefly(approved, &scratch, "Game mode entry denied");
+    }
+
+    #[test]
+    fn timeout_is_shown_briefly_with_the_retry_hint() {
+        for status in ["timeout", "expired", "unknown"] {
+            let (approved, scratch) = answer(status, Some(status));
+            assert_refused_briefly(
+                approved,
+                &scratch,
+                "Approval timed out. Press the Guide button to retry.",
+            );
+        }
+    }
+
+    #[test]
+    fn unexpected_status_is_shown_briefly() {
+        let (approved, scratch) = answer("unexpected", Some("maybe"));
+        assert_refused_briefly(
+            approved,
+            &scratch,
+            "Game mode: unexpected approval response",
+        );
+    }
+
+    #[test]
+    fn lost_verifier_replaces_the_pending_message() {
+        let (approved, scratch) = answer("lost", None);
+        assert_refused_briefly(approved, &scratch, UNREACHABLE);
+    }
+
+    #[test]
+    fn missing_verifier_is_shown_briefly() {
+        let scratch = Scratch::new("missing");
+        let approved = scratch.ask();
+        assert_refused_briefly(approved, &scratch, UNREACHABLE);
+    }
+
+    #[test]
+    fn unwritable_banner_does_not_change_the_decision() {
+        let mut scratch = Scratch::new("unwritable");
+        scratch.banner_file = scratch.banner_file.join("missing/banner");
+        assert!(!scratch.ask());
     }
 }
