@@ -17,6 +17,7 @@
           lib,
           rustPlatform,
           pkg-config,
+          bash,
           openssl,
           udev,
         }:
@@ -44,6 +45,7 @@
 
           nativeBuildInputs = [ pkg-config ];
           buildInputs = [
+            bash
             openssl
             udev
           ];
