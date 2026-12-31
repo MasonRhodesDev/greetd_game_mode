@@ -165,10 +165,19 @@ greeter + game-mode-dispatch), sets `[greeter] banner_file` in
 (your other settings in that file stay as they are, and a `banner_file` that
 you already set is used), installs the sudoers grant, checks tailscale
 + writes the approval env, configures `tailscale serve`, and enables the
-services. It is idempotent — re-run it after upgrades or to reconfigure.
+services. You can run it again after upgrades or to reconfigure.
 
-Note: it offers to restart greetd at the end; an active desktop session
-keeps running, the greeter just respawns on its VT.
+Each run replaces some files, so copy your own changes first and put them back
+afterwards:
+
+- `/etc/greetd/bg.png`, the login background. Setup keeps no backup.
+- `[session] command` in `/etc/game-mode/config.toml`. Setup sets it back to the
+  default and keeps no backup. Replace the line that setup wrote, because game
+  mode does not start if `command` is there twice.
+- `/etc/greetd/config.toml`. Setup keeps your old file as `config.toml.bak`.
+
+Note: setup offers to restart greetd at the end. The restart ends the running
+desktop or game session, so save your work first.
 
 ## Usage
 

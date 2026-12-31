@@ -23,7 +23,34 @@ game-mode 0.3.0 changes three things. Check them before you log out:
   3. Delete the line "source_profile = false" from /etc/greetd/config.toml.
      Without this, the login screen can hide desktop sessions.
 
-Then restart the computer.
+Then restart the computer. If you also want the messages described below,
+do those steps first, so that one restart is enough.
+
+EOF
+    fi
+    if [ "$(vercmp "$2" 0.3.1)" -lt 0 ]; then
+        cat <<'EOF'
+game-mode can now show the approval messages on the login screen, such as
+"Approval sent to your phone" or "Game mode entry denied". To turn this on:
+
+  1. Setup replaces some files. Copy what you changed in them first:
+       /etc/greetd/bg.png          the login background. Setup keeps no backup.
+       /etc/game-mode/config.toml  the whole "command" setting. Setup sets it
+                                   back to the default and keeps no backup.
+       /etc/greetd/config.toml     Setup writes it again and keeps your old
+                                   file as config.toml.bak.
+  2. Run: sudo game-mode setup
+     It offers to restart greetd. Answer no until you have done step 3.
+     It also enables game-mode.service again if you disabled it.
+  3. Put your changes back. Your "command" must replace the one that setup
+     wrote under [session]. With two of them, game mode does not start.
+     Leave out "source_profile = false" in /etc/greetd/config.toml.
+  4. Save your work. The next step ends the running desktop or game session.
+  5. Run: sudo systemctl restart greetd
+     Restarting the computer works too.
+
+If you skip this, game mode and the phone approval work as before, but the
+login screen does not show these messages.
 EOF
     fi
 }
