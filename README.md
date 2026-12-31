@@ -167,8 +167,8 @@ you already set is used), installs the sudoers grant, checks tailscale
 + writes the approval env, configures `tailscale serve`, and enables the
 services. It is idempotent — re-run it after upgrades or to reconfigure.
 
-Note: it offers to restart greetd at the end; an active desktop session
-keeps running, the greeter just respawns on its VT.
+Note: setup offers to restart greetd at the end. The restart ends the running
+desktop or game session, so save your work first.
 
 ## Usage
 

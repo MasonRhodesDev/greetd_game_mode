@@ -26,4 +26,22 @@ game-mode 0.3.0 changes three things. Check them before you log out:
 Then restart the computer.
 EOF
     fi
+    if [ "$(vercmp "$2" 0.3.1)" -lt 0 ]; then
+        cat <<'EOF'
+game-mode can now show the approval messages on the login screen, such as
+"Approval sent to your phone" or "Game mode entry denied". To turn this on:
+
+  1. If you changed "command" in /etc/game-mode/config.toml, copy that line.
+     The next step sets it back to the default.
+  2. Run: sudo game-mode setup
+     If you copied a "command" line, put it back afterwards.
+     Setup offers to restart greetd. Answer no until your work is saved.
+  3. Save your work. The next step ends the running desktop or game session.
+  4. Run: sudo systemctl restart greetd
+     Restarting the computer works too.
+
+If you skip this, game mode and the phone approval work as before, but the
+login screen does not show these messages.
+EOF
+    fi
 }
