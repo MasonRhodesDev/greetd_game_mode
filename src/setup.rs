@@ -2,10 +2,11 @@ use anyhow::{bail, Context, Result};
 use dialoguer::{Confirm, Input};
 use serde_json::Value;
 use std::fs;
-use std::io::IsTerminal;
+use std::io::{ErrorKind, IsTerminal};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use toml_edit::DocumentMut;
 
 use game_mode::config::{self, Config};
 use game_mode::game_mode_switch;
@@ -15,6 +16,7 @@ const SUDOERS_TEMPLATE: &str = "/usr/share/game-mode/sudoers/greeter-greetd";
 const SUDOERS_PATH: &str = "/etc/sudoers.d/greeter-greetd";
 const ETC_DIR: &str = "/etc/game-mode";
 const APPROVAL_ENV: &str = "/etc/game-mode/approval.env";
+const VIGIL_CONFIG: &str = "/etc/greetd/vigil.toml";
 
 const STATIC_FILES: &[&str] = &["bg.png"];
 const TEMPLATE_FILES: &[&str] = &["config.toml"];
@@ -49,7 +51,15 @@ pub fn run() -> Result<()> {
         println!("Non-interactive: using user={user} group={group} dir={dir}");
     }
 
-    write_runtime_config(vt, &user, &group, &dir)?;
+    let banner = share_banner_with_vigil(Path::new(VIGIL_CONFIG), &cfg.greeter.banner_file)
+        .unwrap_or_else(|e| {
+            println!("WARN: the login screen will not show approval messages: {e:#}");
+            println!("      Set this in {VIGIL_CONFIG}, then restart greetd:");
+            println!("      [greeter]");
+            println!("      banner_file = \"{}\"", cfg.greeter.banner_file);
+            cfg.greeter.banner_file.clone()
+        });
+    write_runtime_config(vt, &user, &group, &dir, &banner)?;
     ensure_games_identity(&user, &group)?;
     setup_games_dir(&dir, &group)?;
     apply_sysusers_tmpfiles();
@@ -94,7 +104,45 @@ fn backup_if_changed(path: &Path, new_contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn write_runtime_config(vt: u32, user: &str, group: &str, dir: &str) -> Result<()> {
+fn share_banner_with_vigil(vigil_config: &Path, banner: &str) -> Result<String> {
+    let text = match fs::read_to_string(vigil_config) {
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        read => read.with_context(|| format!("failed to read {}", vigil_config.display()))?,
+    };
+    let mut document: DocumentMut = text
+        .parse()
+        .with_context(|| format!("{} is not valid TOML", vigil_config.display()))?;
+    let greeter = document
+        .entry("greeter")
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .with_context(|| format!("greeter in {} is not a table", vigil_config.display()))?;
+    if let Some(existing) = greeter.get("banner_file") {
+        let existing = existing
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .with_context(|| format!("banner_file in {} is not a path", vigil_config.display()))?;
+        println!("{} already shows {existing}", vigil_config.display());
+        return Ok(existing.to_string());
+    }
+    greeter.insert("banner_file", toml_edit::value(banner));
+
+    let text = document.to_string();
+    if let Some(dir) = vigil_config.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let created = !vigil_config.exists();
+    backup_if_changed(vigil_config, text.as_bytes())?;
+    fs::write(vigil_config, text)
+        .with_context(|| format!("failed to write {}", vigil_config.display()))?;
+    if created {
+        fs::set_permissions(vigil_config, fs::Permissions::from_mode(0o644))?;
+    }
+    println!("Set banner_file in {}", vigil_config.display());
+    Ok(banner.to_string())
+}
+
+fn write_runtime_config(vt: u32, user: &str, group: &str, dir: &str, banner: &str) -> Result<()> {
     fs::create_dir_all(ETC_DIR)?;
     let command = toml::Value::Array(
         config::default_game_command()
@@ -120,9 +168,10 @@ fn write_runtime_config(vt: u32, user: &str, group: &str, dir: &str) -> Result<(
          command = {command}\n\
          \n\
          [greeter]\n\
-         # vigil's banner channel; the entry countdown is announced here.\n\
-         banner_file = \"{banner}\"\n",
-        banner = config::BANNER_FILE,
+         # The login screen shows the approval messages and the countdown from\n\
+         # this file. {VIGIL_CONFIG} must name the same file.\n\
+         banner_file = {banner}\n",
+        banner = toml::Value::from(banner),
     );
     fs::write(config::CONFIG_TOML, text)
         .with_context(|| format!("failed to write {}", config::CONFIG_TOML))?;
@@ -339,4 +388,75 @@ fn print_next_steps() {
     println!("       game-mode-steam-shortcut --name Discord --exe /usr/bin/game-mode-discord");
     println!("  3. Test the approval gate without a gamepad:");
     println!("       sudo -u greeter game-mode --test-approval");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const BANNER: &str = "/run/vigil/banner";
+
+    fn vigil_config(name: &str, contents: Option<&str>) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("game-mode-setup-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("greetd/vigil.toml");
+        if let Some(contents) = contents {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn missing_vigil_config_is_created() {
+        let path = vigil_config("missing", None);
+        assert_eq!(share_banner_with_vigil(&path, BANNER).unwrap(), BANNER);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[greeter]\nbanner_file = \"/run/vigil/banner\"\n"
+        );
+    }
+
+    #[test]
+    fn existing_vigil_settings_and_comments_are_kept() {
+        let before = "# mine\n[greeter]\nuser = \"alice\" # me\n\n[sessions]\ndefault = \"Desk\"\n";
+        let path = vigil_config("existing", Some(before));
+        share_banner_with_vigil(&path, BANNER).unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after.replace("banner_file = \"/run/vigil/banner\"\n", ""),
+            before
+        );
+        let parsed: toml::Table = after.parse().unwrap();
+        assert_eq!(parsed["greeter"]["banner_file"].as_str(), Some(BANNER));
+
+        share_banner_with_vigil(&path, BANNER).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+    }
+
+    #[test]
+    fn banner_file_chosen_for_vigil_wins() {
+        let before = "greeter = { banner_file = \"/run/other/banner\" }\n";
+        let path = vigil_config("chosen", Some(before));
+        assert_eq!(
+            share_banner_with_vigil(&path, BANNER).unwrap(),
+            "/run/other/banner"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn vigil_config_that_cannot_be_extended_is_left_alone() {
+        for (name, before) in [
+            ("invalid", "not [ valid toml"),
+            ("not-a-table", "greeter = 3\n"),
+            ("not-a-path", "[greeter]\nbanner_file = 3\n"),
+        ] {
+            let path = vigil_config(name, Some(before));
+            assert!(share_banner_with_vigil(&path, BANNER).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+    }
 }
