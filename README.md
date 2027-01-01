@@ -151,6 +151,19 @@ sudo dnf copr enable solaris765/game-mode
 sudo dnf install game-mode
 ```
 
+Nix, from this repository's flake (x86_64-linux and aarch64-linux):
+
+```bash
+nix build github:MasonRhodesDev/greetd_game_mode
+```
+
+The flake also has `overlays.default`, which adds `pkgs.game-mode`, and
+`devShells.default` with the build tools. The package has the same files as the
+Arch package, and its systemd units start the programs from the Nix store. It
+does not set up the host. `game-mode setup` and the game session look for
+`gamescope`, `vigil` and this package's own files under `/usr`, so they do not
+work from the Nix store yet. The setup steps below are for Arch and Fedora.
+
 The package installs files only. Provision the host afterwards:
 
 ```bash
